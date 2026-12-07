@@ -1,7 +1,7 @@
 """Scene-layout sampling shared by the backend (instant layout preview) and the Blender runner.
 
 This module depends on **numpy only** so it can be imported inside Blender's bundled Python.
-It operates on the plain-dict form of :class:`bpui.schema.Project` (``Project.model_dump()``).
+It operates on the plain-dict form of :class:`itaca_data_gen.schema.Project` (``Project.model_dump()``).
 
 ``plan_scene(project, scene_index, seed, assets)`` turns a configuration + scene index into a fully
 resolved, JSON-serialisable *scene plan*: object instance poses, resolved materials, support, lights,
