@@ -187,3 +187,8 @@ def test_material_randomization_ranges():
         out = sampling.resolve_material(rng, m.model_dump(), [])
         assert 0.2 <= out["roughness"] <= 0.4
         assert out["base_color"].startswith("#") and len(out["base_color"]) == 7
+
+
+def test_plan_without_objects():
+    plan = sampling.plan_scene(Project(id="p", name="empty").model_dump(), 0)
+    assert plan["objects"] == [] and plan["cameras"] and plan["lights"]

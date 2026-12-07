@@ -588,7 +588,7 @@ def plan_scene(project: Dict, scene_index: int, seed: int | None = None, assets:
     plan["background"] = b
 
     # ---- lights & cameras
-    center = np.array(instances[0]["center"]) * 0 if not instances else np.mean([i["center"] for i in instances], 0)
+    center = np.mean([i["center"] for i in instances], 0) if instances else np.zeros(3)
     plan["lights"] = sample_lights(rng, project["lighting"], np.asarray(center, dtype=float))
     plan["cameras"] = _camera_poses(rng, project["camera"], instances, support, warnings)
     plan["K"] = intrinsics_to_K(project["camera"]["intrinsics"]).tolist()
