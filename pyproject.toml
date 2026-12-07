@@ -1,0 +1,61 @@
+[build-system]
+requires = ["setuptools==80.9.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "itaca_data_gen"
+version = "1.0.0"
+description = "Synthetic dataset generation with BlenderProc: projects, scene sampling, rendering, BOP/COCO/HDF5 export"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.11,<3.12"
+authors = [{ name = "Federico Osti" }]
+dependencies = [
+  "blenderproc==2.8.0",
+  "fast_simplification==0.2.0",
+  "manifold3d==3.5.5",
+  "networkx==3.6.1",
+  "numpy==2.4.6",
+  "opencv-python-headless==5.1.0.95",
+  "pillow==13.0.0",
+  "pycocotools==2.0.11",
+  "pydantic==2.14.4",
+  "rtree==1.4.1",
+  "scipy==1.17.1",
+  "shapely==2.2.0",
+  "trimesh==5.2.2",
+]
+
+[project.optional-dependencies]
+dev = ["pytest==9.2.0", "ruff==0.17.6"]
+
+[project.scripts]
+itaca-datagen = "itaca_data_gen.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+itaca_data_gen = ["blender/*.py", "samples/*"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+src = ["src", "tests", "scripts"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM"]
+ignore = ["E741"]
+
+[tool.ruff.lint.per-file-ignores]
+# `import blenderproc` must be the first statement of scripts run by `blenderproc run`
+"src/itaca_data_gen/blender/*.py" = ["E402"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["itaca_data_gen"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["e2e: renders with Blender (enable with --e2e)"]
+filterwarnings = ["ignore::DeprecationWarning"]

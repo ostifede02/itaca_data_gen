@@ -1,0 +1,18 @@
+# conda env create -f environment.yml && conda activate itaca_data_gen
+# Python dependencies are pinned in pyproject.toml. The conda packages provide the X11/OpenGL runtime
+# libraries Blender 4.2 needs on hosts without them (e.g. WSL, minimal servers); make Blender find them with
+#   conda env config vars set LD_LIBRARY_PATH=$CONDA_PREFIX/lib && conda activate itaca_data_gen
+name: itaca_data_gen
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - pip
+  - xorg-libsm
+  - xorg-libice
+  - xorg-libxt
+  - libopengl
+  - libegl
+  - libgl
+  - pip:
+      - -e .[dev]
