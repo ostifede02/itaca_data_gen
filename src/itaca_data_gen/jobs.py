@@ -240,7 +240,7 @@ class _Run:
     def run(self) -> dict:
         for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGUSR1, signal.SIGUSR2):
             signal.signal(sig, self.on_signal)
-        self.update(state="running", started=time.time())
+        self.update(state="running", started=time.time(), pid=os.getpid())
         with open(self.jdir / "log.txt", "a", buffering=1) as log:
             for w in self.status["workers"]:
                 self.procs.append(subprocess.Popen(

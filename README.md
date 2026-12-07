@@ -86,7 +86,7 @@ export one (`project export`), edit it and render it with `render --config proje
 
 `jobs.build_job` writes `<data>/jobs/<job_id>/` (`job.json`, `worker_<k>.json`, `status.json`), and
 `jobs.run_job` (`itaca-datagen job run`) starts one Blender process per worker
-(`blenderproc run blender/render_job.py`), keeps `status.json` (state, per-worker progress, ETA, warnings,
+(`blenderproc run blender/render_job.py`), keeps `status.json` (state, pid, per-worker progress, ETA, warnings,
 error) and `log.txt` up to date, and assembles BOP/COCO when a full job finishes. States: `queued`,
 `running`, `paused`, `merging`, `done`, `failed`, `cancelled`. A UI follows a job by reading those two files.
 
