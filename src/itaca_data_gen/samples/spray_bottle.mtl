@@ -1,0 +1,35 @@
+newmtl body
+Kd 0.1490 0.4471 0.8980
+d 0.6000
+Pm 0.000
+Pr 0.250
+
+newmtl label
+Kd 0.9490 0.9294 0.8471
+d 1.0000
+Pm 0.000
+Pr 0.850
+
+newmtl neck
+Kd 0.9490 0.9490 0.9490
+d 1.0000
+Pm 0.000
+Pr 0.400
+
+newmtl trigger_head
+Kd 0.9490 0.9490 0.9490
+d 1.0000
+Pm 0.000
+Pr 0.400
+
+newmtl trigger
+Kd 0.9490 0.9490 0.9490
+d 1.0000
+Pm 0.000
+Pr 0.400
+
+newmtl nozzle
+Kd 0.9490 0.9490 0.9490
+d 1.0000
+Pm 0.000
+Pr 0.400
