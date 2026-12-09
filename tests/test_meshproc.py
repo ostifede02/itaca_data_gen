@@ -46,3 +46,19 @@ def test_merge_and_split_parts(samples, tmp_path):
     assert [p.id for p in spec.parts] == ["all"]
     ids = meshproc.split_part(tmp_path, "all")
     assert len(ids) == 2
+
+
+def test_merge_parts_errors(samples, tmp_path):
+    import shutil
+    shutil.copy(samples / "spray_bottle.obj", tmp_path / "source.obj")
+    shutil.copy(samples / "spray_bottle.mtl", tmp_path / "spray_bottle.mtl")
+    spec = meshproc.create_object(tmp_path / "source.obj", tmp_path, "objects/b")
+    ids = [p.id for p in spec.parts]
+    with pytest.raises(ValueError, match="not found"):
+        meshproc.merge_parts(tmp_path, [ids[0], "no_such_part"], "x")
+    with pytest.raises(ValueError, match="already exists"):
+        meshproc.merge_parts(tmp_path, ids[:2], ids[2])
+    meshproc.merge_parts(tmp_path, ids[:2], ids[0])  # reusing a merged part's name is fine
+    spec = meshproc.build_canonical(spec, tmp_path, "objects/b", compute_stable=False)
+    assert ids[0] in [p.id for p in spec.parts] and ids[1] not in [p.id for p in spec.parts]
+    assert len(spec.parts) == len(ids) - 1

@@ -390,13 +390,23 @@ def fix_normals(obj_dir: Path) -> None:
 
 # ------------------------------------------------------------------------------------ part ops
 def merge_parts(obj_dir: Path, part_ids: list[str], new_id: str) -> None:
+    """Merge the given parts into one part ``new_id`` (material of the first, UVs kept if all parts have them)."""
     parts = load_parts(obj_dir / "source_parts.glb")
+    have = [pid for pid, _ in parts]
+    missing = [p for p in part_ids if p not in have]
+    if missing:
+        raise ValueError(f"Parts not found in the mesh: {', '.join(missing)} (the part list is out of date; "
+                         "reload the page)")
     sel = [m for pid, m in parts if pid in part_ids]
     if len(sel) < 2:
         raise ValueError("Select at least two parts to merge")
+    if new_id in have and new_id not in part_ids:
+        raise ValueError(f"A part named '{new_id}' already exists; choose another name")
     first_visual = _ensure_named_material(sel[0], new_id).visual.material
+    uvs = [getattr(m.visual, "uv", None) for m in sel]
+    keep_uv = all(uv is not None and len(uv) == len(m.vertices) for uv, m in zip(uvs, sel, strict=True))
     merged = trimesh.util.concatenate([trimesh.Trimesh(m.vertices, m.faces, process=False) for m in sel])
-    merged.visual = trimesh.visual.TextureVisuals(material=first_visual)
+    merged.visual = trimesh.visual.TextureVisuals(uv=np.vstack(uvs) if keep_uv else None, material=first_visual)
     out, done = [], False
     for pid, m in parts:
         if pid in part_ids:
