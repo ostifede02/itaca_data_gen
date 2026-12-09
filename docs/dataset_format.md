@@ -35,11 +35,17 @@ viewer and export formats, not part of this contract.)
     scene_gt.json                per image: [{obj_id, cam_R_m2c (row-major 3x3), cam_t_m2c (mm)}]
     scene_gt_info.json           per image: [{bbox_obj, bbox_visib ([x, y, w, h] px), px_count_all,
                                               px_count_visib, visib_fract}], same order as scene_gt
-    scene_gt_coco.json           COCO annotations of the scene (BlenderProc)
+    scene_gt_coco.json           COCO annotations of the scene (BlenderProc; absent with GT groups)
   val_pbr/<scene:06d>/           same as train_pbr, validation split (may be absent)
 ```
 
 - `obj_id` equals the object's **class id** in the project; instances of the same class share a model.
+- **Ground-truth groups**: an object can be annotated as several groups instead of as a whole (e.g. the
+  entire object, two of its solids together, one solid alone), each with its own class id. Every group of
+  every instance is then a GT entry of its own: `obj_id` = the group's class, the model `obj_<id>.ply` = the
+  group's solids in the object frame, the pose = the object's pose, and `mask/`, `mask_visib/` and the boxes
+  cover the group's solids only. Entries of the same instance overlap; consumers need no special handling.
+  `scene_gt_coco.json` is absent in datasets with groups (use the job's `coco/`).
 - The split is by scene: the last ⌈val_fraction × scenes⌉ scenes are `val_pbr`.
 - Poses map model coordinates (mm) to the OpenCV camera frame (x right, y down, z forward).
 

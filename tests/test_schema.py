@@ -82,3 +82,29 @@ def test_preview_samples():
     p = Project(id="x", name="x")
     for level, n in jobs.PREVIEW_SAMPLES.items():
         assert jobs.preview_overrides(p, samples=n).output.quality.samples == n, level
+
+
+def test_gt_entries_and_rle(bottle_spec):
+    import numpy as np
+    from pycocotools import mask as mask_utils
+
+    from itaca_data_gen import gt
+    from itaca_data_gen.schema import GtGroup, PartFilter
+    p = Project(id="x", name="t", objects=[bottle_spec])
+    oid = bottle_spec.id
+    # old projects: one box selection for both kinds of boxes
+    assert PartFilter.model_validate({"bbox": ["nozzle"]}).bbox_oriented == ["nozzle"]
+    p.output.part_filters[oid] = PartFilter(bbox=["nozzle"], bbox_oriented=None)
+    (e,) = gt.entries(p.model_dump(), bottle_spec.model_dump())
+    assert e["group"] is None and e["kinds"] == {"segmentation": None, "bbox": ["nozzle"], "bbox_oriented": None}
+    p.output.gt_groups[oid] = [GtGroup(name="all", class_id=1, class_name="bottle"),
+                               GtGroup(name="head", class_id=7, class_name="head", parts=["nozzle", "trigger"],
+                                       bbox_oriented=False)]
+    es = gt.entries(p.model_dump(), bottle_spec.model_dump())
+    assert [x["class_id"] for x in es] == [1, 7] and set(es[1]["kinds"]) == {"segmentation", "bbox"}
+    assert gt.classes(p.model_dump()) == {1: "bottle", 7: "head"} and gt.uses_groups(p.model_dump())
+    rng = np.random.default_rng(0)
+    for m in (rng.random((7, 5)) > 0.5, np.ones((3, 4), bool), np.zeros((3, 4), bool)):
+        rle = gt.mask_to_rle(m)
+        dec = mask_utils.decode(mask_utils.frPyObjects(rle, *rle["size"]))
+        assert (dec.astype(bool) == m).all()

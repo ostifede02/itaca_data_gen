@@ -378,7 +378,30 @@ class PartFilter(Model):
     segmentation: list[str] | None = Field(
         None, description="part ids in the instance/class masks, visibility and COCO masks (None = all)")
     bbox: list[str] | None = Field(
-        None, description="part ids enclosed by the 2D boxes (modal, amodal, oriented, COCO bbox) (None = all)")
+        None, description="part ids enclosed by the axis-aligned 2D boxes (modal, amodal, COCO bbox) (None = all)")
+    bbox_oriented: list[str] | None = Field(
+        None, description="part ids enclosed by the oriented 2D boxes (modal, amodal) (None = all)")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _oriented_follows_bbox(cls, data):
+        """Before the separate oriented-box selection, ``bbox`` applied to both kinds of boxes."""
+        if isinstance(data, dict) and "bbox_oriented" not in data:
+            data = {**data, "bbox_oriented": data.get("bbox")}
+        return data
+
+
+class GtGroup(Model):
+    """A ground-truth group of an object: one annotation per instance, with its own class, covering a set of
+    the object's parts (solids). An object with groups is annotated once per group (see ``gt.py``)."""
+
+    name: str = "group"
+    class_id: int = Field(1, ge=1, description="category id of this group (BOP obj_id, COCO category_id)")
+    class_name: str = "object"
+    parts: list[str] | None = Field(None, description="part ids of the group (None = the entire object)")
+    segmentation: bool = Field(True, description="write the group's mask (COCO segmentation, class/instance maps)")
+    bbox: bool = Field(True, description="write the group's axis-aligned 2D boxes")
+    bbox_oriented: bool = Field(True, description="write the group's oriented 2D boxes")
 
 
 class DepthNoise(Model):
@@ -408,7 +431,11 @@ class DatasetSpec(Model):
 class OutputSpec(Model):
     outputs: OutputToggles = Field(default_factory=OutputToggles)
     part_filters: dict[str, PartFilter] = Field(
-        default_factory=dict, description="per object id: parts used for segmentation / 2D boxes (missing = all)")
+        default_factory=dict, description="per object id: parts used for masks / 2D boxes / oriented boxes "
+                                          "(missing = all); ignored for objects with GT groups")
+    gt_groups: dict[str, list[GtGroup]] = Field(
+        default_factory=dict, description="per object id: ground-truth groups (missing or empty = the object as a "
+                                          "whole, with its own class)")
     formats: list[Literal["bop", "coco", "hdf5", "png"]] = Field(default_factory=lambda: ["bop", "coco", "png"])
     depth_noise: DepthNoise = Field(default_factory=DepthNoise)
     quality: RenderQuality = Field(default_factory=RenderQuality)

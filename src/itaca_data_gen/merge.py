@@ -19,6 +19,7 @@ import numpy as np
 import trimesh
 from pycocotools import mask as mask_utils
 
+from itaca_data_gen import gt
 from itaca_data_gen.projects import project_dir
 from itaca_data_gen.schema import Project
 
@@ -45,7 +46,7 @@ def merge_outputs(jdir: Path, models_root: Path | None = None) -> dict:
     n = ds.num_scenes
     metas = sorted((out / "frames").glob("*_meta.json"))
     info: dict = {"name": ds.name, "frames": len(metas), "scenes": n, "formats": project.output.formats,
-                  "classes": sorted({(o.class_id, o.class_name) for o in project.objects if o.include})}
+                  "classes": sorted(gt.classes(project.model_dump()).items())}
     if "bop" in project.output.formats:
         info["bop"] = _merge_bop(project, out, n, ds.val_fraction, models_root)
     if "coco" in project.output.formats:
@@ -91,8 +92,7 @@ def write_bop_info(project: Project, root: Path) -> dict:
         "format": "bop",
         "format_version": FORMAT_VERSION,
         "name": project.output.dataset.name,
-        "classes": {str(o.class_id): o.class_name for o in sorted(project.objects, key=lambda o: o.class_id)
-                    if o.include},
+        "classes": {str(k): v for k, v in gt.classes(project.model_dump()).items()},
         "splits": splits,
         "masks": bool(scenes) and all((sg.parent / "mask_visib").is_dir() for sg in scenes),
         "depth_unit": "depth PNG value x scene_camera depth_scale = mm",
@@ -102,37 +102,52 @@ def write_bop_info(project: Project, root: Path) -> dict:
     return info
 
 
+def _model_mesh(path: Path, parts: list[str] | None) -> trimesh.Trimesh:
+    """The canonical model (model.glb, one node per part), or only the given parts of it."""
+    scene = trimesh.load(str(path), force="scene")
+    meshes = []
+    for node in scene.graph.nodes_geometry:
+        T, gname = scene.graph[node]
+        g = scene.geometry[gname]
+        if isinstance(g, trimesh.Trimesh) and (parts is None or str(node) in parts):
+            meshes.append(g.copy().apply_transform(T))
+    if not meshes:
+        raise ValueError(f"{path}: none of the parts {parts} found")
+    return trimesh.util.concatenate(meshes)
+
+
 def _write_bop_models(project: Project, models: Path, models_root: Path) -> None:
-    """BOP object models: obj_<id>.ply in millimetres + models_info.json."""
+    """BOP object models: obj_<id>.ply in millimetres + models_info.json. With GT groups, obj_<id> is the group's
+    class and its model the group's parts (same object frame, so poses are the object's)."""
     models.mkdir(parents=True, exist_ok=True)
     info = {}
+    pd = project.model_dump()
     for o in project.objects:
-        if not o.include or str(o.class_id) in info:
+        if not o.include:
             continue
-        scene = trimesh.load(str(models_root / o.model_file), force="scene")
-        mesh = trimesh.util.concatenate([g for g in scene.dump() if isinstance(g, trimesh.Trimesh)])
-        mesh.apply_transform(np.array([[1, 0, 0, 0], [0, 0, -1, 0], [0, 1, 0, 0], [0, 0, 0, 1]]))  # Y-up -> Z-up
-        mesh.apply_scale(1000.0)
-        plain = trimesh.Trimesh(mesh.vertices, mesh.faces, process=False)
-        plain.export(str(models / f"obj_{o.class_id:06d}.ply"))
-        lo, hi = plain.bounds
-        try:
-            hull = plain.convex_hull.vertices
-            from scipy.spatial.distance import pdist
-            diameter = float(pdist(hull).max())
-        except Exception:
-            diameter = float(np.linalg.norm(hi - lo))
-        info[str(o.class_id)] = {"diameter": diameter, "min_x": float(lo[0]), "min_y": float(lo[1]),
-                                 "min_z": float(lo[2]), "size_x": float(hi[0] - lo[0]),
-                                 "size_y": float(hi[1] - lo[1]), "size_z": float(hi[2] - lo[2])}
+        for e in gt.entries(pd, o.model_dump()):
+            if str(e["class_id"]) in info:
+                continue
+            mesh = _model_mesh(models_root / o.model_file, e["parts"])
+            mesh.apply_transform(np.array([[1, 0, 0, 0], [0, 0, -1, 0], [0, 1, 0, 0], [0, 0, 0, 1]]))  # Y-up -> Z-up
+            mesh.apply_scale(1000.0)
+            plain = trimesh.Trimesh(mesh.vertices, mesh.faces, process=False)
+            plain.export(str(models / f"obj_{e['class_id']:06d}.ply"))
+            lo, hi = plain.bounds
+            try:
+                hull = plain.convex_hull.vertices
+                from scipy.spatial.distance import pdist
+                diameter = float(pdist(hull).max())
+            except Exception:
+                diameter = float(np.linalg.norm(hi - lo))
+            info[str(e["class_id"])] = {"diameter": diameter, "min_x": float(lo[0]), "min_y": float(lo[1]),
+                                        "min_z": float(lo[2]), "size_x": float(hi[0] - lo[0]),
+                                        "size_y": float(hi[1] - lo[1]), "size_z": float(hi[2] - lo[2])}
     (models / "models_info.json").write_text(json.dumps(info, indent=1))
 
 
 def _write_coco(project: Project, out: Path, metas: list[Path], n: int, val_fraction: float) -> dict:
-    cats = {}
-    for o in project.objects:
-        if o.include:
-            cats.setdefault(o.class_id, {"id": o.class_id, "name": o.class_name, "supercategory": "object"})
+    cats = {k: {"id": k, "name": v, "supercategory": "object"} for k, v in gt.classes(project.model_dump()).items()}
     data = {s: {"info": {"description": f"{project.output.dataset.name} ({s})", "version": "1.0"},
                 "licenses": [], "images": [], "annotations": [], "categories": list(cats.values())}
             for s in ("train", "val")}
@@ -148,18 +163,30 @@ def _write_coco(project: Project, out: Path, metas: list[Path], n: int, val_frac
         if inst is None:
             continue
         for o in meta["objects"]:
-            m = (inst == o["instance"]).astype(np.uint8)
-            area = int(m.sum())
             # box: the runner's bbox_2d follows the parts selected for boxes (may differ from the mask parts)
             box = o.get("bbox_2d")
+            if "group" in o:  # GT group: its own mask (groups overlap, so _inst.png cannot hold them)
+                if "mask_rle" in o:
+                    rle = mask_utils.frPyObjects(o["mask_rle"], *o["mask_rle"]["size"])
+                    area = int(mask_utils.area(rle))
+                else:
+                    rle, area = None, int(box[2] * box[3]) if box else 0
+            else:
+                m = (inst == o["instance"]).astype(np.uint8)
+                area = int(m.sum())
+                rle = mask_utils.encode(np.asfortranarray(m))
             if area == 0 and not (box and box[2] > 0):
                 continue
-            rle = mask_utils.encode(np.asfortranarray(m))
-            rle["counts"] = rle["counts"].decode("ascii")
+            if rle is None and box is None:
+                continue
+            if rle is not None:
+                rle["counts"] = rle["counts"].decode("ascii")
             x, y, w, h = [float(v) for v in (box if box is not None else mask_utils.toBbox(rle))]
             ann = {"id": ann_id, "image_id": img_id, "category_id": o["class_id"],
-                   "segmentation": rle, "area": area, "bbox": [x, y, w, h], "iscrowd": 0,
-                   "visib_fract": o.get("visib_fract")}
+                   "segmentation": rle if rle is not None else [], "area": area, "bbox": [x, y, w, h],
+                   "iscrowd": 0, "visib_fract": o.get("visib_fract")}
+            if "group" in o:
+                ann["group"] = o["group"]
             obb = o.get("bbox_2d_oriented")
             if obb:
                 # non-standard COCO extension: rotated box [cx, cy, w, h, angle_deg] + its 4 corners (x1,y1,...)

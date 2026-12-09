@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from itaca_data_gen import sampling
+from itaca_data_gen import gt, sampling
 from itaca_data_gen.schema import Project
 
 
@@ -25,8 +25,14 @@ def validate(p: Project, n_hdris: int, n_cc: int) -> list[dict]:
         out.append(_msg("error", "objects", "No objects are included. Upload an object or enable one."))
     largest = max((max(o.dimensions) for o in objs), default=0.0)
     names_by_id: dict[int, set] = {}
+    models_by_id: dict[int, set] = {}  # class id -> (object, parts) of GT groups using it
+    pd = p.model_dump()
     for o in objs:
-        names_by_id.setdefault(o.class_id, set()).add(o.class_name)
+        for e in gt.entries(pd, o.model_dump()):
+            names_by_id.setdefault(e["class_id"], set()).add(e["class_name"])
+            if e["group"] is not None:
+                models_by_id.setdefault(e["class_id"], set()).add(
+                    (o.id, None if e["parts"] is None else tuple(sorted(e["parts"]))))
         if o.pose.mode in ("upright", "stable", "physics") and sup.type == "none":
             lvl = "error" if o.pose.mode == "physics" else "warning"
             out.append(_msg(lvl, "scene", f"'{o.name}' uses {o.pose.mode} pose mode but there is no support "
@@ -37,10 +43,30 @@ def validate(p: Project, n_hdris: int, n_cc: int) -> list[dict]:
         if o.pose.mode == "stable" and o.stable_poses and o.pose.stable_pose_ids and \
                 not any(0 <= i < len(o.stable_poses) for i in o.pose.stable_pose_ids):
             out.append(_msg("error", "scene", f"'{o.name}': none of the selected stable poses exist."))
+        groups = p.output.gt_groups.get(o.id)
         pf = p.output.part_filters.get(o.id)
-        if pf:
-            ids = {pt.id for pt in o.parts}
-            for what, sel in (("segmentation", pf.segmentation), ("2D boxes", pf.bbox)):
+        ids = {pt.id for pt in o.parts}
+        if groups:
+            seen: set = set()
+            for g in groups:
+                if g.name in seen:
+                    out.append(_msg("warning", "output", f"'{o.name}': two GT groups are named '{g.name}'.",
+                                    "output.gt_groups"))
+                seen.add(g.name)
+                if not (g.segmentation or g.bbox or g.bbox_oriented):
+                    out.append(_msg("info", "output", f"'{o.name}' / {g.name}: the group writes no mask or 2D box "
+                                                      "(only BOP ground truth).", "output.gt_groups"))
+                if g.parts is None:
+                    continue
+                if not any(s in ids for s in g.parts):
+                    out.append(_msg("error", "output", f"'{o.name}' / {g.name}: the GT group has no parts.",
+                                    "output.gt_groups"))
+                elif any(s not in ids for s in g.parts):
+                    out.append(_msg("info", "output", f"'{o.name}' / {g.name}: some parts of the GT group no longer "
+                                                      "exist (re-imported?) and are ignored.", "output.gt_groups"))
+        elif pf:
+            sels = (("segmentation", pf.segmentation), ("2D boxes", pf.bbox), ("oriented boxes", pf.bbox_oriented))
+            for what, sel in sels:
                 if sel is None:
                     continue
                 if not any(s in ids for s in sel):
@@ -67,6 +93,10 @@ def validate(p: Project, n_hdris: int, n_cc: int) -> list[dict]:
             out.append(_msg("warning", "objects", f"Class id {cid} is shared by different class names "
                                                   f"({', '.join(sorted(names))}). BOP uses one model per id.",
                             "objects.class_id"))
+    for cid, models in models_by_id.items():
+        if len(models) > 1:
+            out.append(_msg("warning", "output", f"Class id {cid} is used by GT groups with different parts. BOP "
+                                                 "keeps one model per id (the first group's).", "output.gt_groups"))
 
     # ---- fit on support
     if sup.type in ("plane", "box", "bin") and objs:

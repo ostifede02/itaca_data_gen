@@ -99,7 +99,7 @@ error) and `log.txt` up to date, and assembles BOP/COCO when a full job finishes
 | Scene | pose modes upright / stable poses / physics drop / free 6-DoF / fixed; support none, plane, box, bin; collision avoidance; distractors; background HDRI, random HDRI, colour, random colour, transparent, composite, HDRI lights only |
 | Lighting | 4 presets, point/sun/area/spot light groups, HDRI lighting |
 | Camera | random shell, fixed poses; visibility/height constraints; intrinsics by FOV, focal+sensor or K, sensor presets; depth of field |
-| Output | RGB, depth (+ Gaussian / Kinect Azure noise), normals, instance/class masks, 2D (+ oriented) / 3D boxes, 6D poses, NOCS, albedo; per-part ground truth; BOP, COCO, HDF5, PNG; quality, workers, device |
+| Output | RGB, depth (+ Gaussian / Kinect Azure noise), normals, instance/class masks, 2D (+ oriented) / 3D boxes, 6D poses, NOCS, albedo; per-part ground truth and ground-truth groups (several classes per object: entire object, sets of solids); BOP, COCO, HDF5, PNG; quality, workers, device |
 
 Conventions: world = Blender frame (metres, +Z up, support top at z = 0); object canonical frame +Z up,
 front −Y; annotations in the OpenCV camera convention. The sampler's RNG is `default_rng([seed, scene])`, so

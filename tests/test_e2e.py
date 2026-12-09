@@ -169,7 +169,8 @@ def test_part_filters(rendered_parts):
             m = inst == o["instance"]
             assert m.sum() == o["visible_pixels"]
             if o["class_name"] == "spray_bottle":
-                assert o["gt_parts"] == {"segmentation": None, "bbox": ["trigger head", "nozzle"]}
+                assert o["gt_parts"] == {"segmentation": None, "bbox": ["trigger head", "nozzle"],
+                                         "bbox_oriented": ["trigger head", "nozzle"]}
                 if m.any() and o["bbox_2d"][2] > 0:
                     # box around the head parts only: inside the whole-bottle mask's box and much smaller
                     x, y, w, h = o["bbox_2d"]
@@ -181,7 +182,7 @@ def test_part_filters(rendered_parts):
                     assert ob["size"][0] * ob["size"][1] <= w * h + 1e-3
                     checked["spray_bottle"] += 1
             else:
-                assert o["gt_parts"] == {"segmentation": ["shaft"], "bbox": None}
+                assert o["gt_parts"] == {"segmentation": ["shaft"], "bbox": None, "bbox_oriented": None}
                 if m.any():
                     # mask of the shaft only: inside the whole-object box, which also spans the handle
                     x, y, w, h = o["bbox_2d"]
@@ -200,6 +201,81 @@ def test_part_filters(rendered_parts):
         assert coco.annToMask(a).sum() == a["area"]
         img = coco.loadImgs(a["image_id"])[0]
         assert a["bbox"] in [o["bbox_2d"] for o in metas[img["file_name"]]["objects"]]
+
+
+@pytest.fixture(scope="module")
+def rendered_groups(samples):
+    """Demo with GT groups on the bottle: the entire bottle, nozzle + trigger head (box only), the body."""
+    from itaca_data_gen import assets, jobs
+    from itaca_data_gen.demo import create_demo
+    from itaca_data_gen.devices import probe_device
+    from itaca_data_gen.schema import GtGroup
+    from itaca_data_gen.settings import settings
+    if not settings().index_file.exists():
+        assets.build_index(thumbs=False)
+    p = create_demo()
+    p.output.dataset.num_scenes = 1
+    p.camera.poses_per_scene = 2
+    p.output.quality.samples = 8
+    p.output.formats = ["bop", "coco", "png"]
+    p.output.dataset.val_fraction = 0.0
+    p.output.outputs.bbox_2d_oriented = True
+    bottle = next(o for o in p.objects if o.name == "spray_bottle")
+    p.output.gt_groups = {bottle.id: [
+        GtGroup(name="entire", class_id=bottle.class_id, class_name=bottle.class_name),
+        GtGroup(name="head", class_id=10, class_name="bottle_head", parts=["nozzle", "trigger_head"],
+                segmentation=False),
+        GtGroup(name="body", class_id=11, class_name="bottle_body", parts=["body"])]}
+    jid = jobs.build_job(p, "full", device_info=probe_device())
+    assert jobs.run_job(jid, echo=False)["state"] == "done", jobs.read_status(jid)
+    return p, jobs.job_dir(jid) / "output"
+
+
+def test_gt_groups(rendered_groups):
+    from pycocotools import mask as mask_utils
+    p, out = rendered_groups
+    n_bottle = 0
+    entries_per_frame = []
+    for mp in sorted((out / "frames").glob("*_meta.json")):
+        meta = json.loads(mp.read_text())
+        entries_per_frame.append(len(meta["objects"]))
+        by_inst: dict = {}
+        for o in meta["objects"]:
+            by_inst.setdefault(o["instance"], []).append(o)
+        for objs in by_inst.values():
+            if "group" not in objs[0]:
+                assert len(objs) == 1
+                continue
+            n_bottle += 1
+            g = {o["group"]: o for o in objs}
+            assert list(g) == ["entire", "head", "body"]
+            assert [g[k]["class_id"] for k in g] == [objs[0]["class_id"], 10, 11]
+            assert "mask_rle" in g["entire"] and "mask_rle" in g["body"] and "mask_rle" not in g["head"]
+            entire, body = (mask_utils.decode(mask_utils.frPyObjects(g[k]["mask_rle"], *g[k]["mask_rle"]["size"]))
+                            for k in ("entire", "body"))
+            assert entire.sum() == g["entire"]["visible_pixels"] and body.sum() == g["body"]["visible_pixels"]
+            assert not (body & ~entire.astype(bool)).any() and body.sum() < entire.sum()
+            if entire.any() and g["head"]["bbox_2d"][2] > 0:
+                x, y, w, h = g["head"]["bbox_2d"]
+                X, Y, W, H = g["entire"]["bbox_2d"]
+                assert x >= X and y >= Y and x + w <= X + W and y + h <= Y + H and w * h < W * H
+    assert n_bottle
+    bop = out / "bop" / p.output.dataset.name
+    info = json.loads((bop / "dataset_info.json").read_text())
+    assert {"10", "11"} <= set(info["classes"]) and info["masks"]
+    assert (bop / "models" / "obj_000010.ply").exists() and (bop / "models" / "obj_000011.ply").exists()
+    scene = next((bop / "train_pbr").iterdir())
+    gts = json.loads((scene / "scene_gt.json").read_text())
+    infos = json.loads((scene / "scene_gt_info.json").read_text())
+    assert [len(gts[str(i)]) for i in range(len(gts))] == entries_per_frame
+    for im, entries in gts.items():
+        for k, inf in enumerate(infos[im]):
+            assert len(entries) == len(infos[im])
+            m = cv2.imread(str(scene / "mask_visib" / f"{int(im):06d}_{k:06d}.png"), cv2.IMREAD_GRAYSCALE)
+            assert int((m > 0).sum()) == inf["px_count_visib"]
+    coco = json.loads((out / "coco" / "instances_train.json").read_text())
+    assert {10, 11} <= {c["id"] for c in coco["categories"]}
+    assert any(a.get("group") == "head" and a["segmentation"] == [] for a in coco["annotations"])
 
 
 def test_preview_and_layout_jobs(samples):

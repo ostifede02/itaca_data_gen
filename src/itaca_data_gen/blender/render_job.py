@@ -14,7 +14,8 @@ assigned to this worker the runner:
 4. renders all camera poses and writes outputs:
    * ``frames/<scene>_<frame>_{rgb,depth,inst,class,normals,diffuse,nocs}.png`` + ``_meta.json`` (always;
      used by the dataset viewer and for COCO generation in the backend merge step),
-   * ``bop_parts/<scene>/`` via ``bproc.writer.write_bop`` (merged by the backend),
+   * ``bop_parts/<scene>/`` via ``bproc.writer.write_bop`` (merged by the backend); with GT groups
+     (``gt.py``) the runner rewrites its ground truth (scene_gt, scene_gt_info, masks) with one entry per group,
    * ``hdf5/<scene>/`` via ``bproc.writer.write_hdf5``.
 
 Progress is reported on stdout as lines ``@@ITACA {json}`` which the backend parses and streams to the UI.
@@ -49,7 +50,7 @@ for _k in ("project_dir", "output_dir", "package_root"):
         CFG[_k] = os.path.normpath(os.path.join(_cfg_dir, CFG[_k]))
 _package_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, CFG.get("package_root") or _package_root)
-from itaca_data_gen import sampling  # noqa: E402
+from itaca_data_gen import gt, sampling  # noqa: E402
 from itaca_data_gen.obb import oriented_bbox  # noqa: E402
 
 PROJECT = CFG["project"]
@@ -65,18 +66,23 @@ OBJ_BY_ID = {o["id"]: o for o in PROJECT["objects"]}
 PART_CODE = {o["id"]: {p["id"]: k + 1 for k, p in enumerate(o["parts"])} for o in PROJECT["objects"]}
 
 
-def _part_codes(obj_id: str, key: str):
-    """Selected part codes of an object for 'segmentation' / 'bbox', or None when all parts count."""
-    sel = (OUTCFG.get("part_filters", {}).get(obj_id) or {}).get(key)
+def _part_codes(obj_id: str, sel):
+    """Part codes of the selected part ids of an object, or None when all parts count."""
     codes = PART_CODE.get(obj_id, {})
     if sel is None or set(codes) <= set(sel):
         return None
     return np.array(sorted(codes[s] for s in sel if s in codes), dtype=np.int32)
 
 
-PART_FILTERED = {oid: (_part_codes(oid, "segmentation"), _part_codes(oid, "bbox"))
-                 for oid, o in OBJ_BY_ID.items() if o["include"]}
-NEEDS_PARTMAP = any(c is not None for pair in PART_FILTERED.values() for c in pair)
+# per included object: its ground-truth entries (gt.entries) with part codes instead of part ids
+GT_ENTRIES = {oid: [dict(e, codes=_part_codes(oid, e["parts"]),
+                         kind_codes={k: _part_codes(oid, p) for k, p in e["kinds"].items()})
+                    for e in gt.entries(PROJECT, o)]
+              for oid, o in OBJ_BY_ID.items() if o["include"]}
+GROUPS = gt.uses_groups(PROJECT)
+NEEDS_CODES = {oid: any(e["codes"] is not None or any(c is not None for c in e["kind_codes"].values()) for e in es)
+               for oid, es in GT_ENTRIES.items()}
+NEEDS_PARTMAP = any(NEEDS_CODES.values())
 
 # BlenderProc's BOP writer passes keyword args to ``np.random`` etc.; seed the global RNG for its internals.
 np.random.seed((OUTCFG["dataset"]["seed"] * 7919 + CFG["worker_id"]) & 0xFFFFFFFF)
@@ -164,7 +170,7 @@ def tag_part_materials(instances, slot_parts) -> None:
     owner: dict = {}
     for (inst, mo), slot_part in zip(instances, slot_parts, strict=False):
         codes = PART_CODE.get(inst["object_id"], {})
-        if all(c is None for c in PART_FILTERED.get(inst["object_id"], (None, None))):
+        if not NEEDS_CODES.get(inst["object_id"]):
             continue
         for idx, slot in enumerate(mo.blender_obj.material_slots):
             mat = slot.material
@@ -473,10 +479,6 @@ def silhouette_area(K, cam2world, obj2world, verts, faces, w, h) -> tuple[int, l
             mask)
 
 
-def _same(a, b) -> bool:
-    return (a is None and b is None) or (a is not None and b is not None and np.array_equal(a, b))
-
-
 def to_uint8(img: np.ndarray) -> np.ndarray:
     if img.dtype == np.uint8:
         return img
@@ -625,11 +627,12 @@ def process_scene(scene_idx: int, n_done: int, n_total_frames: int) -> int:
         data.update(bproc.renderer.render_nocs())
     n_frames = len(plan["cameras"])
     partmaps = data.pop("partmap", None)  # internal: not written to HDF5
-    write_scene_outputs(scene_idx, plan, instances, slot_parts, data, partmaps, n_done, n_total_frames)
+    bop_gt = write_scene_outputs(scene_idx, plan, instances, slot_parts, data, partmaps, n_done, n_total_frames)
 
     if "bop" in FORMATS and instances:
+        bop_dir = os.path.join(OUT, "bop_parts", f"{scene_idx:05d}")
         try:
-            bproc.writer.write_bop(os.path.join(OUT, "bop_parts", f"{scene_idx:05d}"),
+            bproc.writer.write_bop(bop_dir,
                                    target_objects=[mo for _, mo in instances], depths=data["depth"],
                                    colors=data["colors"], color_file_format=QUALITY["image_format"],
                                    dataset=OUTCFG["dataset"]["name"], m2mm=None, annotation_unit="mm",
@@ -637,11 +640,14 @@ def process_scene(scene_idx: int, n_done: int, n_total_frames: int) -> int:
                                    jpg_quality=QUALITY["jpg_quality"])
         except Exception as exc:  # pyrender/EGL problems: fall back to poses only, masks come from the backend
             emit("warning", scene=scene_idx, message=f"BOP mask/info computation failed ({exc}); writing poses only")
-            bproc.writer.write_bop(os.path.join(OUT, "bop_parts", f"{scene_idx:05d}_noinfo"),
+            bop_dir = os.path.join(OUT, "bop_parts", f"{scene_idx:05d}_noinfo")
+            bproc.writer.write_bop(bop_dir,
                                    target_objects=[mo for _, mo in instances], depths=data["depth"],
                                    colors=data["colors"], color_file_format=QUALITY["image_format"],
                                    dataset=OUTCFG["dataset"]["name"], annotation_unit="mm",
                                    frames_per_chunk=100000, calc_mask_info_coco=False)
+        if bop_gt is not None:
+            write_bop_groups(os.path.join(bop_dir, OUTCFG["dataset"]["name"], "train_pbr", "000000"), bop_gt)
     if "hdf5" in FORMATS:
         bproc.writer.write_hdf5(os.path.join(OUT, "hdf5", f"{scene_idx:05d}"), data)
     emit("scene_done", scene=scene_idx, frames=n_frames, seconds=time.time() - t0)
@@ -669,6 +675,7 @@ def write_scene_outputs(scene_idx, plan, instances, slot_parts, data, partmaps, 
                 tris.append((vs[0], vs[j], vs[j + 1]))
                 tri_code.append(code)
         geo[i] = (verts, np.asarray(tris, dtype=np.int64).reshape(-1, 3), np.asarray(tri_code, dtype=np.int32))
+    bop_gt: list = []  # per frame: BOP ground truth entries (only with GT groups)
     for f in range(len(plan["cameras"])):
         stem = os.path.join(fdir, f"{scene_idx:05d}_{f:03d}")
         cam2world = np.asarray(plan["cameras"][f]["cam2world"])
@@ -707,20 +714,25 @@ def write_scene_outputs(scene_idx, plan, instances, slot_parts, data, partmaps, 
         if partmaps is not None:
             pm = np.asarray(partmaps[f])
             pm = np.rint(pm[..., 0] if pm.ndim == 3 else pm).astype(np.int32)
-        # per instance: (segmentation mask, 2D-box mask), restricted to the selected parts
-        masks: dict = {}
+        # visible pixels of each instance; restricted to parts by visible_mask()
+        wholes: dict = {}
         empty = np.zeros(inst_map.shape, bool)
         for a in attr:
             i = name_to_i.get(a.get("name"))
-            if i is None:
-                continue
-            whole = inst_map == a["idx"]
-            seg_c, box_c = PART_FILTERED.get(instances[i][0]["object_id"], (None, None))
-            seg = whole if seg_c is None or pm is None else whole & np.isin(pm, seg_c)
-            box = whole if box_c is None or pm is None else whole & np.isin(pm, box_c)
-            masks[i] = (seg, box)
-            inst_out[seg] = i + 1
-            cls_out[seg] = int(instances[i][0]["class_id"])
+            if i is not None:
+                wholes[i] = inst_map == a["idx"]
+
+        def visible_mask(i, codes, pm=pm, wholes=wholes, empty=empty):
+            whole = wholes.get(i, empty)
+            return whole if codes is None or pm is None else whole & np.isin(pm, codes)
+        # instance / class maps: the mask parts of each entry; with several entries (GT groups) per instance
+        # the first group wins where they overlap
+        for i, (inst, _) in enumerate(instances):
+            for e in reversed(GT_ENTRIES[inst["object_id"]]):
+                if "segmentation" in e["kind_codes"]:
+                    seg = visible_mask(i, e["kind_codes"]["segmentation"])
+                    inst_out[seg] = i + 1
+                    cls_out[seg] = e["class_id"]
         # instance masks are always written (COCO, bboxes and visibility statistics are derived from them).
         # 8-bit PNG when ids fit (browsers can't read 16-bit PNG values), else 16-bit.
         cv2.imwrite(stem + "_inst.png", inst_out.astype(np.uint8) if len(instances) < 255 else inst_out)
@@ -737,54 +749,78 @@ def write_scene_outputs(scene_idx, plan, instances, slot_parts, data, partmaps, 
         cam_cv = cam2world @ BL2CV
         w2c_cv = np.linalg.inv(cam_cv)
         objs = []
+        frame_bop = []
         for i, (inst, mo) in enumerate(instances):
             o2w = mo.get_local2world_mat()
             spec = OBJ_BY_ID[inst["object_id"]]
-            seg_c, box_c = PART_FILTERED.get(inst["object_id"], (None, None))
-            seg_mask, box_mask = masks.get(i, (empty, empty))
             verts, faces, tri_code = geo[i]
-
-            def part_faces(codes, faces=faces, tri_code=tri_code):
-                return faces if codes is None else faces[np.isin(tri_code, codes)]
-            # visibility follows the segmentation parts, the (amodal) boxes follow the box parts
-            seg_sil = silhouette_area(K, cam2world, o2w, verts, part_faces(seg_c), w, h)
-            box_sil = seg_sil if _same(seg_c, box_c) else silhouette_area(K, cam2world, o2w, verts,
-                                                                           part_faces(box_c), w, h)
-            visible_px = int(np.count_nonzero(seg_mask))
-            full_px = seg_sil[0]
-            _, amodal, sil_mask = box_sil
-            ys, xs = np.nonzero(box_mask)
-            bbox = [int(xs.min()), int(ys.min()), int(xs.max() - xs.min() + 1), int(ys.max() - ys.min() + 1)] \
-                if len(xs) else [0, 0, 0, 0]
-            lo, hi = np.asarray(spec["bbox_min"]), np.asarray(spec["bbox_max"])
-            corners = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
-            cw = (o2w[:3, :3] @ corners.T).T + o2w[:3, 3]
-            uv, zc = sampling.project_points(np.asarray(K), cam2world, cw)
             cam_T_obj = w2c_cv @ o2w
-            entry = {"instance": i + 1, "object_id": inst["object_id"], "name": inst["name"],
-                     "class_id": int(inst["class_id"]), "class_name": inst["class_name"],
-                     "visible_pixels": visible_px, "silhouette_pixels": full_px,
-                     "visib_fract": float(min(1.0, visible_px / full_px)) if full_px else 0.0}
-            if seg_c is not None or box_c is not None:
+            sils: dict = {}
+
+            def silhouette(codes, o2w=o2w, verts=verts, faces=faces, tri_code=tri_code, sils=sils, c2w=cam2world):
+                """(pixel count, amodal bbox, mask) of the unoccluded silhouette of the given parts (cached)."""
+                key = None if codes is None else tuple(codes.tolist())
+                if key not in sils:
+                    sub = faces if codes is None else faces[np.isin(tri_code, codes)]
+                    sils[key] = silhouette_area(K, c2w, o2w, verts, sub, w, h)
+                return sils[key]
+            for e in GT_ENTRIES[inst["object_id"]]:
+                kc = e["kind_codes"]
+                # visibility follows the mask parts (the entry's parts when it writes no mask)
+                vis_c = kc.get("segmentation", e["codes"])
+                vis_mask = visible_mask(i, vis_c)
+                visible_px = int(np.count_nonzero(vis_mask))
+                full_px = silhouette(vis_c)[0]
+                if e["codes"] is None:
+                    lo, hi = np.asarray(spec["bbox_min"]), np.asarray(spec["bbox_max"])
+                else:  # 3D box of the group's parts
+                    used = faces[np.isin(tri_code, e["codes"])]
+                    pv = verts[np.unique(used)] if len(used) else verts[:1]
+                    lo, hi = pv.min(0), pv.max(0)
+                corners = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1])
+                                    for z in (lo[2], hi[2])])
+                cw = (o2w[:3, :3] @ corners.T).T + o2w[:3, 3]
+                uv, zc = sampling.project_points(np.asarray(K), cam2world, cw)
+                entry = {"instance": i + 1, "object_id": inst["object_id"], "name": inst["name"],
+                         "class_id": e["class_id"], "class_name": e["class_name"],
+                         "visible_pixels": visible_px, "silhouette_pixels": full_px,
+                         "visib_fract": float(min(1.0, visible_px / full_px)) if full_px else 0.0}
                 names = {p["id"]: p["name"] for p in spec["parts"]}
                 by_code = {c: pid for pid, c in PART_CODE[inst["object_id"]].items()}
-                entry["gt_parts"] = {k: None if c is None else [names[by_code[x]] for x in c]
-                                     for k, c in (("segmentation", seg_c), ("bbox", box_c))}
-            if TOGGLES["bbox_2d"]:
-                entry["bbox_2d"] = bbox
-                entry["bbox_2d_amodal"] = amodal
-            if TOGGLES.get("bbox_2d_oriented"):
-                # minimum-area rotated rectangles (cv2.minAreaRect) of the visible mask / full silhouette
-                entry["bbox_2d_oriented"] = oriented_bbox(box_mask)
-                entry["bbox_2d_oriented_amodal"] = oriented_bbox(sil_mask) if sil_mask is not None else None
-            if TOGGLES["bbox_3d"]:
-                entry["bbox_3d_cam"] = ((w2c_cv[:3, :3] @ cw.T).T + w2c_cv[:3, 3]).tolist()
-                entry["bbox_3d_px"] = uv.tolist()
-            if TOGGLES["pose_6d"]:
-                entry["cam_R_m2c"] = cam_T_obj[:3, :3].tolist()
-                entry["cam_t_m2c"] = cam_T_obj[:3, 3].tolist()
-                entry["world_T_obj"] = o2w.tolist()
-            objs.append(entry)
+                if e["group"] is not None:
+                    entry["group"] = e["group"]
+                    entry["name"] = f"{inst['name']} / {e['group']}"
+                    entry["parts"] = None if e["codes"] is None else [names[by_code[x]] for x in e["codes"]]
+                elif any(c is not None for c in kc.values()):
+                    entry["gt_parts"] = {k: None if c is None else [names[by_code[x]] for x in c]
+                                         for k, c in kc.items()}
+                if e["group"] is not None and "segmentation" in kc:
+                    entry["mask_rle"] = gt.mask_to_rle(vis_mask)  # groups overlap: _inst.png can't hold them
+                if TOGGLES["bbox_2d"] and "bbox" in kc:
+                    m = visible_mask(i, kc["bbox"])
+                    ys, xs = np.nonzero(m)
+                    entry["bbox_2d"] = [int(xs.min()), int(ys.min()), int(xs.max() - xs.min() + 1),
+                                        int(ys.max() - ys.min() + 1)] if len(xs) else [0, 0, 0, 0]
+                    entry["bbox_2d_amodal"] = silhouette(kc["bbox"])[1]
+                if TOGGLES.get("bbox_2d_oriented") and "bbox_oriented" in kc:
+                    # minimum-area rotated rectangles (cv2.minAreaRect) of the visible mask / full silhouette
+                    sil_mask = silhouette(kc["bbox_oriented"])[2]
+                    entry["bbox_2d_oriented"] = oriented_bbox(visible_mask(i, kc["bbox_oriented"]))
+                    entry["bbox_2d_oriented_amodal"] = oriented_bbox(sil_mask) if sil_mask is not None else None
+                if TOGGLES["bbox_3d"]:
+                    entry["bbox_3d_cam"] = ((w2c_cv[:3, :3] @ cw.T).T + w2c_cv[:3, 3]).tolist()
+                    entry["bbox_3d_px"] = uv.tolist()
+                if TOGGLES["pose_6d"]:
+                    entry["cam_R_m2c"] = cam_T_obj[:3, :3].tolist()
+                    entry["cam_t_m2c"] = cam_T_obj[:3, 3].tolist()
+                    entry["world_T_obj"] = o2w.tolist()
+                objs.append(entry)
+                if GROUPS:  # BOP ground truth of the entry's parts (the whole object without groups)
+                    b_vis = visible_mask(i, e["codes"])
+                    b_px, b_box, b_sil = silhouette(e["codes"])
+                    frame_bop.append({"obj_id": e["class_id"], "R": cam_T_obj[:3, :3], "t": cam_T_obj[:3, 3],
+                                      "mask_visib": b_vis, "mask": b_sil, "px_all": b_px, "bbox_obj": b_box})
+        bop_gt.append(frame_bop)
         meta = {"scene": scene_idx, "frame": f, "width": w, "height": h, "K": K,
                 "cam2world": cam2world.tolist(), "cam2world_cv": cam_cv.tolist(),
                 "camera": {k: plan["cameras"][f][k] for k in ("distance", "elevation", "azimuth", "roll")},
@@ -794,6 +830,44 @@ def write_scene_outputs(scene_idx, plan, instances, slot_parts, data, partmaps, 
             json.dump(meta, fh)
         emit("frame", scene=scene_idx, frame=f, stem=os.path.basename(stem), ext=ext,
              done=n_done + f + 1, total=n_total)
+    return bop_gt if GROUPS else None
+
+
+def _bbox(mask) -> list:
+    ys, xs = np.nonzero(mask) if mask is not None else ((), ())
+    if len(xs) == 0:
+        return [-1, -1, -1, -1]
+    return [int(xs.min()), int(ys.min()), int(xs.max() - xs.min() + 1), int(ys.max() - ys.min() + 1)]
+
+
+def write_bop_groups(chunk_dir: str, bop_gt: list) -> None:
+    """Replace BlenderProc's per-object BOP ground truth of a scene with one entry per GT group: scene_gt,
+    scene_gt_info, mask/ and mask_visib/ (from the runner's own masks). Image ids = frame indices."""
+    import shutil
+    for sub in ("mask", "mask_visib"):
+        shutil.rmtree(os.path.join(chunk_dir, sub), ignore_errors=True)
+        os.makedirs(os.path.join(chunk_dir, sub))
+    coco = os.path.join(chunk_dir, "scene_gt_coco.json")  # BlenderProc's, per object: no longer matches
+    if os.path.exists(coco):
+        os.remove(coco)
+    scene_gt, scene_info = {}, {}
+    for im, entries in enumerate(bop_gt):
+        scene_gt[str(im)], scene_info[str(im)] = [], []
+        for k, e in enumerate(entries):
+            mask = e["mask"] if e["mask"] is not None else np.zeros(e["mask_visib"].shape, bool)
+            vis = e["mask_visib"] & mask.astype(bool)
+            n_vis = int(np.count_nonzero(vis))
+            scene_gt[str(im)].append({"cam_R_m2c": np.asarray(e["R"]).reshape(-1).tolist(),
+                                      "cam_t_m2c": (np.asarray(e["t"]) * 1000.0).tolist(), "obj_id": e["obj_id"]})
+            scene_info[str(im)].append({"bbox_obj": _bbox(mask), "bbox_visib": _bbox(vis),
+                                        "px_count_all": int(e["px_all"]), "px_count_valid": n_vis,
+                                        "px_count_visib": n_vis,
+                                        "visib_fract": float(n_vis / e["px_all"]) if e["px_all"] else 0.0})
+            cv2.imwrite(os.path.join(chunk_dir, "mask", f"{im:06d}_{k:06d}.png"), mask.astype(np.uint8) * 255)
+            cv2.imwrite(os.path.join(chunk_dir, "mask_visib", f"{im:06d}_{k:06d}.png"), vis.astype(np.uint8) * 255)
+    for name, d in (("scene_gt.json", scene_gt), ("scene_gt_info.json", scene_info)):
+        with open(os.path.join(chunk_dir, name), "w") as fh:
+            json.dump(d, fh, indent=1)
 
 
 # ------------------------------------------------------------------------------------------- main
