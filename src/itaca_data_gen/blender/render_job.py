@@ -802,9 +802,8 @@ def main() -> None:
     emit("start", worker=CFG["worker_id"], scenes=CFG["scene_indices"], kind=KIND, device=CFG.get("device"))
     setup_renderer()
     bpy.app.handlers.render_post.append(_on_render_post)
-    frames_per_scene = PROJECT["camera"]["orbit_count"] if PROJECT["camera"]["mode"] == "orbit" else (
-        len(PROJECT["camera"]["fixed_poses"]) if PROJECT["camera"]["mode"] == "fixed" else
-        PROJECT["camera"]["poses_per_scene"])
+    frames_per_scene = len(PROJECT["camera"]["fixed_poses"]) if PROJECT["camera"]["mode"] == "fixed" else \
+        PROJECT["camera"]["poses_per_scene"]
     total = frames_per_scene * len(CFG["scene_indices"])
     done = 0
     stop_flag = os.path.join(os.path.dirname(args.config), f"STOP_{CFG['worker_id']}")

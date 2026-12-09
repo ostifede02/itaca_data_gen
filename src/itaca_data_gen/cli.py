@@ -63,7 +63,8 @@ def _create_job(args: argparse.Namespace) -> str:
         assets.build_index()
     project = _apply_overrides(_load_project(args), args)
     scenes = [args.scene] if args.kind != "full" else None
-    return jobs.build_job(project, args.kind, scenes, cached_device(), args.label)
+    return jobs.build_job(project, args.kind, scenes, cached_device(), args.label,
+                          preview_samples=args.samples or jobs.PREVIEW_SAMPLES["medium"])
 
 
 # ------------------------------------------------------------------------------------ commands

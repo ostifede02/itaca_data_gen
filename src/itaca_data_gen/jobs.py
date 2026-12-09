@@ -72,7 +72,7 @@ def list_jobs(kind: str | None = None) -> list[dict]:
 # ----------------------------------------------------------------------------------- building
 def frames_per_scene(p: Project) -> int:
     c = p.camera
-    return c.orbit_count if c.mode == "orbit" else (len(c.fixed_poses) if c.mode == "fixed" else c.poses_per_scene)
+    return len(c.fixed_poses) if c.mode == "fixed" else c.poses_per_scene
 
 
 def asset_paths(p: Project) -> AssetPaths:
@@ -88,8 +88,11 @@ def asset_paths(p: Project) -> AssetPaths:
                       composite_images=comp)
 
 
+PREVIEW_SAMPLES = {"fast": 8, "medium": 16, "high": 64}  #: quick render preview quality levels
+
+
 def preview_overrides(p: Project, max_width: int = 400, frames: int = 3, samples: int = 16) -> Project:
-    """Cheap settings for the quick render preview (one scene, few frames, low res & samples)."""
+    """Cheap settings for the quick render preview (one scene, few frames, low res, ``samples`` samples)."""
     q = p.model_copy(deep=True)
     intr = q.camera.intrinsics
     if intr.width > max_width:
@@ -98,9 +101,8 @@ def preview_overrides(p: Project, max_width: int = 400, frames: int = 3, samples
             intr.K = [[intr.K[0][0] * s, 0, intr.K[0][2] * s], [0, intr.K[1][1] * s, intr.K[1][2] * s], [0, 0, 1]]
         intr.width, intr.height = int(round(intr.width * s)), int(round(intr.height * s))
     q.camera.poses_per_scene = min(q.camera.poses_per_scene, frames)
-    q.camera.orbit_count = min(q.camera.orbit_count, frames)
     q.camera.fixed_poses = q.camera.fixed_poses[:frames]
-    q.output.quality.samples = min(q.output.quality.samples, samples)
+    q.output.quality.samples = samples
     q.output.quality.noise_threshold = max(q.output.quality.noise_threshold, 0.1)
     q.output.quality.max_bounces = min(q.output.quality.max_bounces, 4)
     q.output.formats = ["png"]
@@ -110,13 +112,13 @@ def preview_overrides(p: Project, max_width: int = 400, frames: int = 3, samples
 
 
 def build_job(project: Project, kind: JobKind, scene_indices: list[int] | None = None,
-              device_info: dict | None = None, label: str = "") -> str:
+              device_info: dict | None = None, label: str = "", preview_samples: int = 16) -> str:
     """Create the job folder (configs, ``status.json`` in state ``queued``) and return the job id.
 
-    ``preview`` jobs get :func:`preview_overrides` applied here.
+    ``preview`` jobs get :func:`preview_overrides` applied here, rendered with ``preview_samples`` samples.
     """
     if kind == "preview":
-        project = preview_overrides(project)
+        project = preview_overrides(project, samples=preview_samples)
     jid = time.strftime("%Y%m%d-%H%M%S") + "-" + os.urandom(2).hex()
     jdir = job_dir(jid)
     out = jdir / "output"

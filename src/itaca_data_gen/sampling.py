@@ -420,23 +420,6 @@ def _camera_poses(rng: np.random.Generator, cam: Dict, instances: list[Dict], su
                           "elevation": None, "azimuth": None, "roll": p.get("roll", 0.0)})
         return poses
 
-    if cam["mode"] == "orbit":
-        n = cam["orbit_count"]
-        a0, a1 = cam["azimuth"]["min"], cam["azimuth"]["max"]
-        full = (a1 - a0) >= 359.999
-        azs = np.linspace(a0, a1, n, endpoint=not full) if n > 1 else np.array([0.5 * (a0 + a1)])
-        target = target_point()
-        r = 0.5 * (cam["distance"]["min"] + cam["distance"]["max"])
-        el = 0.5 * (cam["elevation"]["min"] + cam["elevation"]["max"])
-        for az in azs:
-            loc, _, _, _ = sample_shell(rng, target, {"min": r, "max": r}, {"min": el, "max": el},
-                                        {"min": float(az), "max": float(az)})
-            roll = uniform(rng, cam["roll"])
-            T = make_T(look_at_rotation(loc, target, roll), loc)
-            poses.append({"cam2world": T.tolist(), "look_at": target.tolist(), "distance": r, "elevation": el,
-                          "azimuth": float(az), "roll": roll})
-        return poses
-
     has_surface = support["type"] != "none"
     failed = 0
     for _ in range(cam["poses_per_scene"]):

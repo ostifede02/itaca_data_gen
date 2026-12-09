@@ -67,3 +67,18 @@ def test_part_filter_validation(bottle_spec):
     assert any(m["level"] == "warning" and "segmentation" in m["message"] for m in msgs)
     assert any(m["level"] == "info" and "2D boxes" in m["message"] for m in msgs)
     assert Project.model_validate_json(p.model_dump_json()).output.part_filters[oid].bbox == ["nozzle", "gone"]
+
+
+def test_orbit_camera_becomes_shell():
+    from itaca_data_gen.schema import CameraSpec
+    c = CameraSpec.model_validate({"mode": "orbit", "orbit_count": 12})
+    assert c.mode == "shell" and c.poses_per_scene == 12
+    assert CameraSpec.model_validate({"mode": "fixed", "orbit_count": 3}).mode == "fixed"
+
+
+def test_preview_samples():
+    from itaca_data_gen import jobs
+    from itaca_data_gen.schema import Project
+    p = Project(id="x", name="x")
+    for level, n in jobs.PREVIEW_SAMPLES.items():
+        assert jobs.preview_overrides(p, samples=n).output.quality.samples == n, level

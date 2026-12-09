@@ -327,7 +327,7 @@ class DepthOfField(Model):
 
 
 class CameraSpec(Model):
-    mode: Literal["shell", "fixed", "orbit"] = "shell"
+    mode: Literal["shell", "fixed"] = "shell"
     distance: Range = Field(default_factory=lambda: R(0.6, 1.0), description="m, camera to look-at point")
     elevation: Range = Field(default_factory=lambda: R(25, 70), description="deg above the horizontal plane")
     azimuth: Range = Field(default_factory=lambda: R(-180, 180), description="deg around Z (0 = +X)")
@@ -335,13 +335,26 @@ class CameraSpec(Model):
     look_at: Literal["scene_center", "object_centroid", "random_object"] = "object_centroid"
     look_at_jitter: float = Field(0.03, ge=0, description="m, uniform jitter of the look-at point")
     fixed_poses: list[CameraPose] = Field(default_factory=lambda: [CameraPose()])
-    orbit_count: int = Field(8, ge=1)
     poses_per_scene: int = Field(5, ge=1, le=1000)
     min_visible_objects: int = Field(1, ge=0)
     min_height: float = Field(0.05, ge=-10, description="min camera height above the surface, m")
     max_retries: int = Field(200, ge=1)
     intrinsics: Intrinsics = Field(default_factory=Intrinsics)
     dof: DepthOfField = Field(default_factory=DepthOfField)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_orbit(cls, data):
+        """Projects from before the removal of the orbit mode: an orbit becomes a random shell with as many
+        poses (narrow the shell ranges to get the same views)."""
+        if isinstance(data, dict) and ("orbit_count" in data or data.get("mode") == "orbit"):
+            data = dict(data)
+            n = data.pop("orbit_count", None)
+            if data.get("mode") == "orbit":
+                data["mode"] = "shell"
+                if n is not None:
+                    data["poses_per_scene"] = n
+        return data
 
 
 # ----------------------------------------------------------------------------------------- output
